@@ -34,11 +34,11 @@ const goto = (hash: string) => () => {
 // （01KYHW4NBNVN9BFXYZMBX8MPF8 条項2・own-only 01KXDFD2RZJ118T2VVAF5F07RW）。
 // 継承した規則は本文を並べず InheritedRules が件数と導線だけを出す。
 
-function DecisionRow({ recordId, d, replaced }: { recordId: string; d: Decision; replaced: boolean }) {
+function DecisionRow({ recordId, section, d, replaced }: { recordId: string; section: string; d: Decision; replaced: boolean }) {
   const t = useT();
   const { currencyIndex, formatDecisionAt } = useLookups();
   // 開閉はカードが描画から外れても保つ（cardUiState.tsx）。
-  const [open, setOpen] = useCardUiState(`decision-row:${recordId}:${d.id}`, false);
+  const [open, setOpen] = useCardUiState(`decision-row:${recordId}:${section}:${d.id}`, false);
 
   // ②: 後続で部分改訂・例外を付けた decision。状態ではないので状態列に置かない。
   const related = replaced ? [] : relatedDecisions(d.id, currencyIndex);
@@ -142,7 +142,7 @@ export function DecisionList({
     >
       <div class="decision-list">
         {inForce.map((d) => (
-          <DecisionRow key={d.id} recordId={recordId} d={d} replaced={false} />
+          <DecisionRow key={d.id} recordId={recordId} section={section} d={d} replaced={false} />
         ))}
         {/* ④: 効いていないものは既定で畳む。0件なら口自体を出さない。 */}
         {replaced.length > 0 && (
@@ -155,7 +155,7 @@ export function DecisionList({
             {historyOpen && (
               <div class="decision-history-list">
                 {replaced.map((d) => (
-                  <DecisionRow key={d.id} recordId={recordId} d={d} replaced={true} />
+                  <DecisionRow key={d.id} recordId={recordId} section={section} d={d} replaced={true} />
                 ))}
               </div>
             )}

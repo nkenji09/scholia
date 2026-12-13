@@ -468,6 +468,11 @@
 /* 見えている範囲だけを描く一覧（VirtualList）。一覧の中は flex の gap が効かないので、
    カードの間隔は各項目の下の余白で同じ見た目にする。flow-root はカードの margin を
    項目の中に閉じ込め、測った高さと実際の間隔を一致させるため。 */
+.virtual-list {
+  /* 上のカードの伸縮による位置の補正は VirtualList が自前で行う。ブラウザ標準の
+     スクロールアンカリングも効いていると、同じ補正が二重にかかって読んでいる所が跳ねる。 */
+  overflow-anchor: none;
+}
 .virtual-list-item {
   display: flow-root;
   padding-bottom: var(--sp-5);

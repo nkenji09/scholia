@@ -209,8 +209,11 @@ export function VirtualList({ ids, renderItem, handleRef, estimate = DEFAULT_EST
   }, []);
 
   // 描画のたびに、移動の途中なら合わせ直す（描いた直後に初めて測れるカードがあるため）。
+  // 移動中でなければ、一覧より上の要素（新規作成のフォーム等）の伸縮で一覧の位置が
+  // ずれていないかを読み直す（スクロールが起きなくても描く範囲を追いつかせる）。
   useEffect(() => {
-    align();
+    if (pending.current) align();
+    else setView(readView());
   });
 
   handleRef.current = {

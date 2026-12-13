@@ -6,7 +6,8 @@ import type { Mounted } from './testing/renderHarness';
 import { installScaleServer, makeCorpus } from './testing/scaleHarness';
 import type { Corpus } from './testing/scaleHarness';
 import { anchorAt, indexAt, itemHeights, positionOf, prefixOffsets, rangeFor } from './components/shared/virtualRange';
-import { decodeSaved, encodeSaved } from './scrollRestore';
+import { decodeSaved, encodeSaved, useScrollRestore } from './scrollRestore';
+import type { ScrollAnchors } from './scrollRestore';
 import { CardUiStateProvider, useCardUiState } from './components/shared/cardUiState';
 import type { CardUiStore } from './components/shared/cardUiState';
 
@@ -118,6 +119,66 @@ describe('スクロール位置の保存の文字列', () => {
     expect(decodeSaved('abc')).toBeNull();
     expect(decodeSaved('{"id":3}')).toBeNull();
     expect(decodeSaved('{broken')).toBeNull();
+  });
+});
+
+describe('useScrollRestore: カードで覚える道筋（01M9PKN9ZZRR2QP7X79E0KMP7B・保存の規律 01KXFEJ8HZWGTE6D7FHA5W9PS0）', () => {
+  const KEY = 'scholia-scroll-vtest';
+  function Probe({ ready, skip, anchors }: { ready: boolean; skip: boolean; anchors: ScrollAnchors }) {
+    useScrollRestore('vtest', ready, skip, anchors);
+    return null;
+  }
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  function setup(restoreResult: boolean, captured = { id: 'now', offset: 7 }) {
+    const calls: Array<{ id: string; offset: number }> = [];
+    const anchors: ScrollAnchors = {
+      capture: () => captured,
+      restore: (a) => {
+        calls.push(a);
+        return restoreResult;
+      },
+    };
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const draw = (ready: boolean, skip = false) => render(<Probe ready={ready} skip={skip} anchors={anchors} />, host);
+    return { calls, host, draw, done: () => { render(null, host); host.remove(); } };
+  }
+
+  it('復元が済むまで保存しない／済んだら覚えたカードへ戻し、以後はカードで保存する', async () => {
+    sessionStorage.setItem(KEY, encodeSaved({ kind: 'anchor', id: 'saved', offset: 40 }));
+    const t = setup(true);
+    t.draw(false);
+    await sleep(50); // 監視が付いてから scroll を起こす（付く前だと何も検査しない）
+    window.dispatchEvent(new Event('scroll'));
+    await sleep(150);
+    expect(sessionStorage.getItem(KEY), '読み込み中の scroll は保存しない').toBe(encodeSaved({ kind: 'anchor', id: 'saved', offset: 40 }));
+    t.draw(true);
+    await sleep(50);
+    expect(t.calls).toEqual([{ id: 'saved', offset: 40 }]);
+    window.dispatchEvent(new Event('scroll'));
+    await sleep(150);
+    expect(decodeSaved(sessionStorage.getItem(KEY))).toEqual({ kind: 'anchor', id: 'now', offset: 7 });
+    t.done();
+  });
+
+  it('焦点のルートがあるときは、覚えた位置へ戻さない', async () => {
+    sessionStorage.setItem(KEY, encodeSaved({ kind: 'anchor', id: 'saved', offset: 40 }));
+    const t = setup(true);
+    t.draw(true, true);
+    await sleep(50);
+    expect(t.calls).toEqual([]);
+    t.done();
+  });
+
+  it('覚えたカードが一覧から消えていたら先頭へ', async () => {
+    sessionStorage.setItem(KEY, encodeSaved({ kind: 'anchor', id: 'gone', offset: 40 }));
+    window.scrollTo(0, 500);
+    const t = setup(false);
+    t.draw(true);
+    await sleep(50);
+    expect(t.calls).toEqual([{ id: 'gone', offset: 40 }]);
+    expect(window.scrollY).toBe(0);
+    t.done();
   });
 });
 
