@@ -22,8 +22,9 @@ func checkRequirementGap(snap store.Snapshot) []Finding {
 	}
 
 	covered := make(map[string]bool)
+	resolver := index.NewEffectiveTagResolver(&snap)
 	for i := range snap.Transitions {
-		for _, tagID := range index.EffectiveTags(&snap, &snap.Transitions[i]) {
+		for _, tagID := range resolver.Tags(&snap.Transitions[i]) {
 			covered[tagID] = true
 		}
 	}
@@ -152,6 +153,7 @@ func checkDecisionCoverage(snap store.Snapshot) []Finding {
 	tagCounts := tagDecisionCounts(snap.Decisions)
 
 	var out []Finding
+	resolver := index.NewEffectiveTagResolver(&snap)
 	for i := range snap.Transitions {
 		t := &snap.Transitions[i]
 		if n := directCounts[t.ID]; n > 0 {
@@ -163,7 +165,7 @@ func checkDecisionCoverage(snap store.Snapshot) []Finding {
 		// via-tag: 実効タグ全経路（EffectiveTagsWithProvenance＝own∪vocab∪祖先閉包・
 		// 循環セーフ）のうち tag 宛 decision を持つものを出自として列挙する。
 		var parts []string
-		for _, et := range index.EffectiveTagsWithProvenance(&snap, t) {
+		for _, et := range resolver.TagsWithProvenance(t) {
 			if n := tagCounts[et.ID]; n > 0 {
 				parts = append(parts, fmt.Sprintf("%s (%d)", et.ID, n))
 			}

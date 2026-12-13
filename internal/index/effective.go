@@ -232,3 +232,32 @@ func sortedKeys(m map[string]bool) []string {
 	sort.Strings(out)
 	return out
 }
+
+// EffectiveTagResolver は全記録の索引（snapLookups）を1回だけ作り、多数の
+// transition・tag の実効タグと祖先を求める。EffectiveTags・EffectiveTagsWithProvenance・
+// TagAncestors は呼ぶたびに索引を作り直すので、記録ごとのループで呼ぶと記録数の
+// 2乗で遅くなる（decision 01KZ5N5CJ2VFMZAGSFPSCZAMTZ と同じ「本数 × 全読み」の形）。
+//
+// snap は読むだけで、作った後に snap を書き換えると結果は古くなる。
+// 返すスライスは呼び出し側のもので、索引の中身とは領域を共有しない。
+type EffectiveTagResolver struct{ lk *snapLookups }
+
+// NewEffectiveTagResolver は snap 全体の索引を作る。
+func NewEffectiveTagResolver(snap *store.Snapshot) *EffectiveTagResolver {
+	return &EffectiveTagResolver{lk: newSnapLookups(snap)}
+}
+
+// Tags は EffectiveTags と同じ値を返す。
+func (r *EffectiveTagResolver) Tags(t *model.Transition) []string {
+	return effectiveTagIDs(r.lk, t)
+}
+
+// TagsWithProvenance は EffectiveTagsWithProvenance と同じ値を返す。
+func (r *EffectiveTagResolver) TagsWithProvenance(t *model.Transition) []EffectiveTag {
+	return effectiveTagsWithProvenance(r.lk, t)
+}
+
+// Ancestors は TagAncestors と同じ値を返す。
+func (r *EffectiveTagResolver) Ancestors(tagID string) []string {
+	return tagAncestorsWith(r.lk, tagID)
+}

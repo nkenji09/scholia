@@ -382,17 +382,18 @@ func buildGovernance(snap store.Snapshot) governance {
 		}
 		return m
 	}
+	resolver := index.NewEffectiveTagResolver(&snap)
 	for i := range snap.Transitions {
 		t := snap.Transitions[i]
-		g.tags[t.ID] = set(index.EffectiveTags(&snap, &t))
+		g.tags[t.ID] = set(resolver.Tags(&t))
 	}
 	for _, tg := range snap.Tags {
-		g.tags[tg.ID] = set(index.TagAncestors(&snap, tg.ID))
+		g.tags[tg.ID] = set(resolver.Ancestors(tg.ID))
 	}
 	for _, v := range snap.Vocab {
 		m := map[string]bool{}
 		for _, tagID := range v.Tags {
-			for _, a := range index.TagAncestors(&snap, tagID) {
+			for _, a := range resolver.Ancestors(tagID) {
 				m[a] = true
 			}
 		}
