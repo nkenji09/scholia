@@ -223,11 +223,76 @@ export function decodeFilters(encoded: string): FilterCondition[] {
   return out;
 }
 
-export function tagMatchesFilters(tag: Tag, filters: FilterCondition[], roots: FacetTreeNode[]): boolean {
+/** descendantIds を rootId ごとに1回だけ求めて使い回す。多数のタグ・候補を
+    一度に判定するとき、1件ごとに木全体をたどり直すと件数の2乗で遅くなるため。
+    木（roots）が変わったら作り直すこと。 */
+export function descendantLookup(roots: FacetTreeNode[]): (rootId: string) => Set<string> {
+  const cache = new Map<string, Set<string>>();
+  return (rootId) => {
+    let ids = cache.get(rootId);
+    if (!ids) {
+      ids = descendantIds(roots, rootId);
+      cache.set(rootId, ids);
+    }
+    return ids;
+  };
+}
+
+export function tagMatchesFilters(
+  tag: Tag,
+  filters: FilterCondition[],
+  roots: FacetTreeNode[],
+  descendants: (rootId: string) => Set<string> = (rootId) => descendantIds(roots, rootId),
+): boolean {
   return filters.every((f) => {
     if (f.type !== 'tag') return true;
-    return descendantIds(roots, f.id).has(tag.id);
+    return descendants(f.id).has(tag.id);
   });
+}
+
+/** 絞り込み候補の判定：「いまの条件に candidate を1つ足しても、タグが1件でも残るか」。
+    `tags.some((t) => tagMatchesFilters(t, [...filters, candidate], roots))` と同じ値を返す。
+    いまの条件で残るタグを1回だけ求め、候補ごとにはその集合と比べる（候補ごとに
+    全タグ × 木全体をたどると、候補数 × タグ数 × 木の大きさで遅くなるため）。 */
+export function tagSuggestionMatcher(tags: Tag[], filters: FilterCondition[], roots: FacetTreeNode[]): (candidate: FilterCondition) => boolean {
+  const descendants = descendantLookup(roots);
+  const matched = new Set(tags.filter((t) => tagMatchesFilters(t, filters, roots, descendants)).map((t) => t.id));
+  return (candidate) => {
+    // tag 以外の条件はタグを絞らない（tagMatchesFilters と同じ）。
+    if (candidate.type !== 'tag') return matched.size > 0;
+    for (const id of descendants(candidate.id)) if (matched.has(id)) return true;
+    return false;
+  };
+}
+
+/** 絞り込み候補の判定（仕様 facet）。
+    `details.some((d) => specMatchesFilters(d, [...filters, candidate], vocabById))` と同じ値を返す。
+    いまの条件で残る仕様が持つタグ・語彙・owner を1回だけ集め、候補ごとにはその集合と比べる。
+    ⚠️ specMatchesFilters が見る欄（effectiveTags の id・action/given/then・その語彙の owner）と
+    同じ欄だけを集めている。specMatchesFilters が別の欄を見るようにしたら、ここも合わせること
+    （suggestionMatcher.test.ts が素朴な判定と突き合わせる）。 */
+export function specSuggestionMatcher(
+  details: TransitionDetail[],
+  filters: FilterCondition[],
+  vocabById: Map<string, VocabEntry>,
+): (candidate: FilterCondition) => boolean {
+  const tagIds = new Set<string>();
+  const vocabIds = new Set<string>();
+  const owners = new Set<string>();
+  for (const d of details) {
+    if (!specMatchesFilters(d, filters, vocabById)) continue;
+    for (const et of d.effectiveTags || []) tagIds.add(et.id);
+    for (const vid of [d.action, ...(d.given || []), ...(d.then || [])]) {
+      vocabIds.add(vid);
+      const owner = vocabById.get(vid)?.owner;
+      if (owner) owners.add(owner);
+    }
+  }
+  return (candidate) => {
+    if (candidate.type === 'tag') return tagIds.has(candidate.id);
+    if (candidate.type === 'vocab') return vocabIds.has(candidate.id);
+    return owners.has(candidate.id);
+  };
 }
 
 export function specMatchesFilters(
