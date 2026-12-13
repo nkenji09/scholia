@@ -24,6 +24,12 @@ type blobReader interface {
 // ことで、テストが新旧の読み方を同じ入力に対して並べて突き合わせられる。
 type blobOpener func(repoRoot, ref string) blobReader
 
+// blobIDHinter は、ls-tree で分かった path → blob ID を受け取れる読み手。
+// 受け取った読み手は、その path を blob ID で読む。返す中身・エラーは変えない。
+type blobIDHinter interface {
+	useBlobIDs(oids map[string]string)
+}
+
 // showBlobReader は path 1件ごとに `git show <ref>:<path>` を1プロセス起こす。
 // 以前はこれが唯一の読み方だった。いまも次の3つの役目で残っている:
 //
@@ -68,6 +74,9 @@ type batchBlobReader struct {
 	// broken は応答が解釈できずストリームの同期を保証できなくなった状態。以後は
 	// 全件 fallback で読む（黙って中身を取り違えるより、1件1プロセスの方がよい）。
 	broken bool
+	// oids は ls-tree で分かった path → blob ID。ここにある path は「ref:path」ではなく
+	// blob ID で問い合わせる（git が path ごとに木をたどり直すのを避けるため）。
+	oids map[string]string
 	// fallbacks は fallback へ回した件数。ふつうのレコードがここに落ちていたら
 	// 「batch を通しているつもりで1件1プロセスに戻っていた」ということなので、
 	// テストがこれを 0 で見張る（速度ではなく経路を見る）。
@@ -118,6 +127,8 @@ func (r *batchBlobReader) start() {
 	r.cmd, r.stdin, r.stdout = cmd, stdin, bufio.NewReader(stdout)
 }
 
+func (r *batchBlobReader) useBlobIDs(oids map[string]string) { r.oids = oids }
+
 func (r *batchBlobReader) read(path string) (string, error) {
 	r.start()
 	if r.broken {
@@ -155,7 +166,11 @@ func (r *batchBlobReader) readViaFallback(path string) (string, error) {
 //	ok=false, err=nil : git が blob として答えなかった。ストリームは同期したまま。
 //	err != nil        : 同期が保証できない（以後 batch を使ってはならない）。
 func (r *batchBlobReader) ask(path string) (content string, ok bool, err error) {
-	if _, err := io.WriteString(r.stdin, r.ref+":"+path+"\n"); err != nil {
+	query := r.ref + ":" + path
+	if oid, ok := r.oids[path]; ok {
+		query = oid
+	}
+	if _, err := io.WriteString(r.stdin, query+"\n"); err != nil {
 		return "", false, err
 	}
 	header, err := r.stdout.ReadString('\n')

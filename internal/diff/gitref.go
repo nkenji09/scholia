@@ -98,23 +98,24 @@ func loadRefSnapshotWith(repoRoot, relDir, ref string, open blobOpener) (refSnap
 		return refSnapshot{}, err
 	}
 
-	out, err := runGit(repoRoot, "ls-tree", "-r", "--name-only", ref, "--", relDir)
+	// `--name-only` を付けずに読み、各行の blob ID も取る。読み手に「ref:path」ではなく
+	// blob ID を渡すと、git が path ごとに木をたどり直さずに済むため。
+	// -z は付けない。path の書き方（core.quotePath による引用）を `--name-only` の
+	// ときと同じにし、どのファイルを読むか（blobTarget）を変えないため。
+	out, err := runGit(repoRoot, "ls-tree", "-r", ref, "--", relDir)
 	if err != nil {
 		return refSnapshot{}, err
 	}
-	var paths []string
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line != "" {
-			paths = append(paths, line)
-		}
-	}
+	paths, oids := parseLsTree(out)
 	if len(paths) == 0 {
 		return refSnapshot{}, &baselineMissingError{msg: fmt.Sprintf("%s に %s が見つかりません（gitref・パスを確認してください）", ref, relDir)}
 	}
 
 	reader := open(repoRoot, ref)
 	defer reader.close()
+	if h, ok := reader.(blobIDHinter); ok {
+		h.useBlobIDs(oids)
+	}
 
 	var snap refSnapshot
 	for _, path := range paths {
@@ -176,4 +177,27 @@ func resolveSymlinks(path string) string {
 		return path
 	}
 	return resolved
+}
+
+// parseLsTree は `git ls-tree -r <ref>`（-z なし・--name-only なし）の出力を、
+// path の並び（`--name-only` のときと同じ文字列）と、blob の path → blob ID に分ける。
+// 行の形は「<mode> SP <type> SP <oid> TAB <path>」。path の中の TAB・改行は git が
+// 引用して返すので、最初の TAB で割れば path を取り違えない。
+func parseLsTree(out string) (paths []string, oids map[string]string) {
+	oids = make(map[string]string)
+	for _, line := range strings.Split(out, "\n") {
+		meta, path, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		paths = append(paths, path)
+		if f := strings.Fields(meta); len(f) == 3 && f[1] == "blob" {
+			oids[path] = f[2]
+		}
+	}
+	return paths, oids
 }
