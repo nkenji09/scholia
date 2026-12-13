@@ -14,7 +14,7 @@ import { TagCard } from './TagCard';
 import { SpecCard } from './SpecCard';
 import { TombstoneCard } from './TombstoneCard';
 import { NewTransitionForm } from './NewTransitionForm';
-import { ancestorsOf, childrenOf, tagMatchesFilters, specMatchesFilters, encodeFilters, decodeFilters, textMatches, tagTextMatches, vocabOwnMatches } from './filters';
+import { ancestorsOf, childrenOf, descendantLookup, tagMatchesFilters, specMatchesFilters, tagSuggestionMatcher, specSuggestionMatcher, encodeFilters, decodeFilters, textMatches, tagTextMatches, vocabOwnMatches } from './filters';
 import type { FilterCondition } from './filters';
 import { buildFolderIndex, loadCollapsed, saveCollapsed } from './indexTree';
 import { kindColor, OWNER_COLOR } from '../shared/Chip';
@@ -439,6 +439,7 @@ export function BrowseView({
       return { key: k, label: tagKindLabel(k), count: tags.filter((t) => t.kind === k).length };
     });
     const order = buildTagOrder(facetsData.roots, tags, kindFacet);
+    const descendants = descendantLookup(facetsData.roots);
     const visible = order.filter(({ id }) => {
       const t = tagById.get(id);
       if (!t) return false;
@@ -447,7 +448,7 @@ export function BrowseView({
       // never id). Tree order is preserved (not re-sorted by tier) — this
       // facet renders as a nested hierarchy, not a flat relevance list.
       if (q && !textMatches(q, t.id, t.name, t.description) && !tagTextMatches(t.parentIds || [], tagById, parents, q)) return false;
-      return tagMatchesFilters(t, filters, facetsData.roots);
+      return tagMatchesFilters(t, filters, facetsData.roots, descendants);
     });
 
     title = t.browse.tagsTitle;
@@ -653,19 +654,17 @@ export function BrowseView({
   // state, and the app-wide vocab lookup — both plain lists Go already
   // returned, no relationship recomputation), minus whichever are already
   // an active AND condition, minus whichever would leave zero results if
-  // added — reusing the exact tagMatchesFilters/specMatchesFilters
-  // membership functions the visible-list computation above already calls
-  // (§7/§9: no new relationship logic, just asking the same question — "does
-  // this filter set match anything" — for one more filter than what's
-  // currently applied).
+  // added — tagSuggestionMatcher/specSuggestionMatcher give the same answer
+  // as asking the visible-list's tagMatchesFilters/specMatchesFilters "does
+  // this filter set match anything" for one more filter than what's
+  // currently applied (§7/§9: no new relationship logic). They compute the
+  // currently matching set once instead of re-walking every record per
+  // candidate (filters.ts の doc).
   const activeFilterKeys = new Set(filters.map((f) => `${f.type}:${f.id}`));
-  const wouldMatchAny = (candidate: FilterCondition): boolean => {
-    const testFilters = [...filters, candidate];
-    if (facet === 'tags') {
-      return tags.some((t) => tagMatchesFilters(t, testFilters, facetsData.roots));
-    }
-    return Object.values(txDetails).some((d) => specMatchesFilters(d, testFilters, vocabById));
-  };
+  const wouldMatchAny =
+    facet === 'tags'
+      ? tagSuggestionMatcher(tags, filters, facetsData.roots)
+      : specSuggestionMatcher(Object.values(txDetails), filters, vocabById);
   // Owner candidates only make sense on the specs facet (facet='tags' cards
   // have no owner field to match against — tagMatchesFilters treats 'owner'
   // conditions as a pass-through, so they'd never actually narrow there).
