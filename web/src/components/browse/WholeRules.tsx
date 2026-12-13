@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { useCardUiState } from '../shared/cardUiState';
 import { useT } from '../../i18n';
 import { copyText } from '../../clipboard';
 import { routeHash } from '../../router';
@@ -44,7 +45,8 @@ function scopeRef(record: RecordRef): string {
 
 export function WholeRules({ record, inForceCount }: { record: RecordRef; inForceCount: number }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  // 開閉はカードが描画から外れても保つ（cardUiState.tsx）。
+  const [open, setOpen] = useCardUiState(`whole-rules:${record.kind}:${record.id}`, false);
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cmd = rulesCommand(record);

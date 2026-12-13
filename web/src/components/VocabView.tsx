@@ -25,6 +25,10 @@ import { VocabCard } from './browse/VocabCard';
 import { CommentButton } from './comments/CommentButton';
 import { kindColor, OWNER_COLOR } from './shared/Chip';
 import { useScrollRestore } from '../scrollRestore';
+import { FOCUS_MARGIN, VirtualList } from './shared/VirtualList';
+import type { VirtualListHandle } from './shared/VirtualList';
+import { CardUiStateProvider } from './shared/cardUiState';
+import type { CardUiStore } from './shared/cardUiState';
 
 interface Props {
   /** Per-view sessionStorage key for scroll continuity (always 'vocab'). */
@@ -122,7 +126,10 @@ export function VocabView({
     searchFiltersEncoded !== undefined ? decodeFilters(searchFiltersEncoded) : [],
   );
 
-  const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  // 一覧（見えている範囲だけを描く）への口（decision 01M9PKN9S7JQPNHHHNG76VGME2 条項3）。
+  const listHandle = useRef<VirtualListHandle | null>(null);
+  // カードの中の欄の開閉を、カードが描画から外れても保つ表（同 条項2）。
+  const [cardUiStore] = useState<CardUiStore>(() => new Map());
   const scrollTarget = useRef<string | null>(initialFocusId || null);
 
   // Content-aware setFilters: bail out (keep the same array reference) when the
@@ -235,11 +242,8 @@ export function VocabView({
   useEffect(() => {
     const id = scrollTarget.current;
     if (!id || !vocab) return;
-    const el = cardRefs.current.get(id);
-    if (el) {
-      el.scrollIntoView({ block: 'start' });
-      scrollTarget.current = null;
-    }
+    // 一覧に入るまで描画のたびに試す。描かれていないカードへも移れる。
+    if (listHandle.current?.scrollToId(id, -FOCUS_MARGIN)) scrollTarget.current = null;
   });
 
   // Restore this view's saved scroll once its cards are loaded — unless a
@@ -247,7 +251,10 @@ export function VocabView({
   // (view-state-continuity). Ready = the active list resolved (subject mode
   // waits for its derived vocab; global mode just needs the base list).
   const contentReady = subject ? !!subjectVocab : !!vocab;
-  useScrollRestore(scrollKey, contentReady, !!initialFocusId);
+  useScrollRestore(scrollKey, contentReady, !!initialFocusId, {
+    capture: () => listHandle.current?.anchor() ?? null,
+    restore: (a) => listHandle.current?.scrollToId(a.id, a.offset) ?? false,
+  });
 
   // Same close-on-select rule as BrowseView.tsx: addFilter/scroll-to close
   // the narrow-viewport drawer, kindFacet/removeFilter/query don't.
@@ -333,6 +340,7 @@ export function VocabView({
       }
       return a.id.localeCompare(b.id);
     });
+  const visibleById = new Map(visible.map((v) => [v.id, v]));
 
   // vocab 宛 decision（#45 D5）を vocab id 別に索引する。
   const decisionsByVocab = new Map<string, Decision[]>();
@@ -356,7 +364,7 @@ export function VocabView({
 
   const scrollToCard = (id: string) => {
     scrollTarget.current = id;
-    cardRefs.current.get(id)?.scrollIntoView({ block: 'start' });
+    if (listHandle.current?.scrollToId(id, -FOCUS_MARGIN)) scrollTarget.current = null;
     closeDrawer();
   };
   // 索引を category→kind ツリーに（依頼H・vocab-view-p1）: vocab が必ず持つ
@@ -523,28 +531,32 @@ export function VocabView({
           </h1>
           <span class="dim">{t.vocab.intro}</span>
         </div>
-        <div class="browse-card-list">
-          {visible.length === 0 ? (
-            <div class="card-empty">{subject ? t.vocab.subjectEmpty(subjectName) : t.vocab.empty}</div>
-          ) : (
-            visible.map((v) => (
-              <VocabCard
-                key={v.id}
-                entry={v}
-                uses={usedBy(v, transitions)}
-                decisions={decisionsByVocab.get(v.id) || []}
-                establishedBy={establishedByIndex.get(v.id) || []}
-                cardRef={(el) => {
-                  if (el) cardRefs.current.set(v.id, el);
-                  else cardRefs.current.delete(v.id);
+        <CardUiStateProvider store={cardUiStore}>
+          <div class="browse-card-list">
+            {visible.length === 0 ? (
+              <div class="card-empty">{subject ? t.vocab.subjectEmpty(subjectName) : t.vocab.empty}</div>
+            ) : (
+              <VirtualList
+                ids={visible.map((v) => v.id)}
+                handleRef={listHandle}
+                renderItem={(id) => {
+                  const v = visibleById.get(id)!;
+                  return (
+                    <VocabCard
+                      entry={v}
+                      uses={usedBy(v, transitions)}
+                      decisions={decisionsByVocab.get(v.id) || []}
+                      establishedBy={establishedByIndex.get(v.id) || []}
+                      onFilterTag={(tid) => addFilter({ type: 'tag', id: tid })}
+                      onFilterOwner={(owner) => addFilter({ type: 'owner', id: owner })}
+                      onSelectTx={onSelectTx}
+                    />
+                  );
                 }}
-                onFilterTag={(id) => addFilter({ type: 'tag', id })}
-                onFilterOwner={(owner) => addFilter({ type: 'owner', id: owner })}
-                onSelectTx={onSelectTx}
               />
-            ))
-          )}
-        </div>
+            )}
+          </div>
+        </CardUiStateProvider>
       </main>
     </div>
   );

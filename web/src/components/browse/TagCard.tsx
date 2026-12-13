@@ -33,7 +33,7 @@ interface Props {
       カードから辿れない（01KYHW4NBNVN9BFXYZMBX8MPF8 条項4）。 */
   ancestors: Tag[];
   children: Tag[];
-  cardRef: (el: HTMLElement | null) => void;
+  cardRef?: (el: HTMLElement | null) => void;
   onFilterSelf: () => void;
   onSelectParent: (tagId: string) => void;
   onSelectChild: (tagId: string) => void;
