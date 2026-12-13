@@ -21,6 +21,10 @@ import { kindColor, OWNER_COLOR } from '../shared/Chip';
 import { CommentButton } from '../comments/CommentButton';
 import { Icon } from '../shared/Icon';
 import { useScrollRestore } from '../../scrollRestore';
+import { FOCUS_MARGIN, VirtualList } from '../shared/VirtualList';
+import type { VirtualListHandle } from '../shared/VirtualList';
+import { CardUiStateProvider } from '../shared/cardUiState';
+import type { CardUiStore } from '../shared/cardUiState';
 
 export interface SearchStateChange {
   query: string;
@@ -181,7 +185,11 @@ export function BrowseView({
   // 見出しの折りたたみ状態（依頼1）— facet ごとの localStorage キーで復元。
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => loadCollapsed(facet));
 
-  const cardRefs = useRef<Map<string, HTMLElement>>(new Map());
+  // 一覧（見えている範囲だけを描く）への口。カードが描かれているかではなく、一覧の
+  // データで答える（decision 01M9PKN9S7JQPNHHHNG76VGME2 条項3）。
+  const listHandle = useRef<VirtualListHandle | null>(null);
+  // カードの中の欄の開閉を、カードが描画から外れても保つ表（facet ごと・同 条項2）。
+  const cardUiStore = useMemo<CardUiStore>(() => new Map(), [facet]);
   const scrollTarget = useRef<string | null>(initialFocusTagId || initialFocusTxId || null);
 
   // Content-aware setFilters: bails out (returns the *same* array reference)
@@ -365,16 +373,16 @@ export function BrowseView({
   // Restore this view's saved scroll once its cards have loaded — unless a
   // focused record (comment jump / #/spec/<id>) is going to scrollIntoView
   // instead, which takes precedence (view-state-continuity, scroll-restore).
-  useScrollRestore(scrollKey, tagsReady || specsReady, !!(initialFocusTagId || initialFocusTxId));
+  useScrollRestore(scrollKey, tagsReady || specsReady, !!(initialFocusTagId || initialFocusTxId), {
+    capture: () => listHandle.current?.anchor() ?? null,
+    restore: (a) => listHandle.current?.scrollToId(a.id, a.offset) ?? false,
+  });
 
   useEffect(() => {
     const id = scrollTarget.current;
     if (!id || (!tagsReady && !specsReady)) return;
-    const el = cardRefs.current.get(id);
-    if (el) {
-      el.scrollIntoView({ block: 'start' });
-      scrollTarget.current = null;
-    }
+    // 一覧に入るまで（データが届くまで）描画のたびに試す。描かれていないカードへも移れる。
+    if (listHandle.current?.scrollToId(id, -FOCUS_MARGIN)) scrollTarget.current = null;
   });
 
   // Design closes the narrow-viewport drawer on every selection that
@@ -390,21 +398,17 @@ export function BrowseView({
   const removeFilter = (i: number) => setFilters((prev) => prev.filter((_, idx) => idx !== i));
   const scrollToCard = (id: string) => {
     scrollTarget.current = id;
-    cardRefs.current.get(id)?.scrollIntoView({ block: 'start' });
+    if (listHandle.current?.scrollToId(id, -FOCUS_MARGIN)) scrollTarget.current = null;
     closeDrawer();
   };
   // Related-card tag links (a TagCard's parent link / child chip). Both point
-  // at another *tag* card on this same facet, so plain-click normally just
-  // scrolls to it in place (keeps the browsing context). But when the active
-  // filter has dropped that card from the list, cardRefs has no entry and the
-  // old scrollToCard's `?.scrollIntoView` silently no-op'd — and because the
-  // HashLink already preventDefault'd, its href never fired either, so the
-  // click did nothing. Falling back to the target's canonical route (the same
-  // #/spec/<tagId> the link's href points at, via the existing onGoToTag =
-  // openTagSpec) makes the click always reach its target — in-place scroll is
-  // just the optimization for when the card is already on screen (deep-linking:
-  // a plain click still honors the link's href; scroll-else-navigate decision).
-  const scrollOrGoToTag = (tagId: string) => (cardRefs.current.has(tagId) ? scrollToCard(tagId) : onGoToTag(tagId));
+  // at another *tag* card on this same facet: if that card is in the current
+  // (filtered) list, scroll to it in place (keeps the browsing context);
+  // otherwise go to its canonical route #/spec/<tagId> (the link's own href, via
+  // onGoToTag), so the click always reaches its target (01KXG8QRCXMG70PBW32R9ETCA7).
+  // 「一覧に入っているか」は一覧のデータで判定する。見えている範囲だけを描くので、
+  // 描かれているかで判定すると画面外のカードを外れたものと誤る（01M9PKN9S7JQPNHHHNG76VGME2 条項3）。
+  const scrollOrGoToTag = (tagId: string) => (listHandle.current?.has(tagId) ? scrollToCard(tagId) : onGoToTag(tagId));
   // Fold/unfold a subtree in the 見出し index and persist it (依頼1). Doesn't
   // close the drawer — you fold *from* the rail, so closing would be
   // self-defeating (same reasoning as removeFilter/kindFacet).
@@ -484,22 +488,19 @@ export function BrowseView({
     ) : visible.length === 0 ? (
       <div class="card-empty">{t.browse.empty}</div>
     ) : (
-      <>
-        {visible.map(({ id }) => {
+      <VirtualList
+        ids={visible.map(({ id }) => id)}
+        handleRef={listHandle}
+        renderItem={(id) => {
           const t = tagById.get(id)!;
           const entry = gapByTagId.get(id);
           return (
             <TagCard
-              key={id}
               tag={t}
               report={specReports[id]}
               isGap={entry?.gap}
               ancestors={ancestorsOf(id, tagById)}
               children={childrenOf(facetsData.roots, id, tagById)}
-              cardRef={(el) => {
-                if (el) cardRefs.current.set(id, el);
-                else cardRefs.current.delete(id);
-              }}
               onFilterSelf={() => addFilter({ type: 'tag', id })}
               onSelectParent={scrollOrGoToTag}
               onSelectChild={scrollOrGoToTag}
@@ -507,8 +508,8 @@ export function BrowseView({
               onSelectVocab={onGoToVocab}
             />
           );
-        })}
-      </>
+        }}
+      />
     );
   } else {
     const allKinds = Array.from(new Set(tags.map((t) => t.kind).filter((k): k is string => !!k)));
@@ -555,6 +556,8 @@ export function BrowseView({
       const hay = (tx.id + ' ' + vocabById.get(tx.action)?.label || tx.action).toLowerCase();
       return hay.includes(q);
     });
+
+    const tombstoneById = new Map(visibleTombstones.map((tx) => [tx.id, tx]));
 
     title = t.browse.specsTitle;
     subtitle = t.browse.specsSubtitle;
@@ -606,33 +609,26 @@ export function BrowseView({
     ) : (
       <>
         {newTransitionEntry}
-        {visible.map((tx) => (
-          <SpecCard
-            key={tx.id}
-            detail={txDetails[tx.id]}
-            isOpen={!!openTx[tx.id]}
-            cardRef={(el) => {
-              if (el) cardRefs.current.set(tx.id, el);
-              else cardRefs.current.delete(tx.id);
-            }}
-            onToggleOpen={() => setOpenTx((prev) => ({ ...prev, [tx.id]: !prev[tx.id] }))}
-            onFilterVocab={(id) => addFilter({ type: 'vocab', id })}
-            onFilterTag={(id) => addFilter({ type: 'tag', id })}
-            onFilterOwner={(owner) => addFilter({ type: 'owner', id: owner })}
-            onGoToVocab={onGoToVocab}
-            onGoToTag={onGoToTag}
-          />
-        ))}
-        {visibleTombstones.map((tx) => (
-          <TombstoneCard
-            key={tx.id}
-            transition={tx}
-            cardRef={(el) => {
-              if (el) cardRefs.current.set(tx.id, el);
-              else cardRefs.current.delete(tx.id);
-            }}
-          />
-        ))}
+        <VirtualList
+          ids={[...visible.map((tx) => tx.id), ...visibleTombstones.map((tx) => tx.id)]}
+          handleRef={listHandle}
+          renderItem={(id) => {
+            const tomb = tombstoneById.get(id);
+            if (tomb) return <TombstoneCard transition={tomb} />;
+            return (
+              <SpecCard
+                detail={txDetails[id]}
+                isOpen={!!openTx[id]}
+                onToggleOpen={() => setOpenTx((prev) => ({ ...prev, [id]: !prev[id] }))}
+                onFilterVocab={(vid) => addFilter({ type: 'vocab', id: vid })}
+                onFilterTag={(tid) => addFilter({ type: 'tag', id: tid })}
+                onFilterOwner={(owner) => addFilter({ type: 'owner', id: owner })}
+                onGoToVocab={onGoToVocab}
+                onGoToTag={onGoToTag}
+              />
+            );
+          }}
+        />
       </>
     );
   }
@@ -719,7 +715,9 @@ export function BrowseView({
           <span class="dim">{subtitle}</span>
         </div>
         {failedCount > 0 && <div class="browse-fetch-warning">{t.browse.fetchWarning(failedCount)}</div>}
-        <div class="browse-card-list">{body}</div>
+        <CardUiStateProvider store={cardUiStore}>
+          <div class="browse-card-list">{body}</div>
+        </CardUiStateProvider>
       </main>
     </div>
   );

@@ -23,7 +23,7 @@ interface Props {
   decisions: Decision[];
   /** establishes 逆引き（#45 D5）— この語彙（condition）を成立させる effect の id 群。 */
   establishedBy: string[];
-  cardRef: (el: HTMLElement | null) => void;
+  cardRef?: (el: HTMLElement | null) => void;
   onFilterTag: (id: string) => void;
   onFilterOwner: (owner: string) => void;
   onSelectTx: (txId: string) => void;

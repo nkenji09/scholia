@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useCardUiState } from '../shared/cardUiState';
 import { useLookups } from '../../lookups';
 import { usePendingDiff } from '../../pendingDiff';
 import { useT } from '../../i18n';
@@ -8,7 +8,7 @@ import { Icon } from '../shared/Icon';
 
 interface Props {
   transition: Transition;
-  cardRef: (el: HTMLElement | null) => void;
+  cardRef?: (el: HTMLElement | null) => void;
 }
 
 // TombstoneCard — §3/§8.8「3種別の表し方」の削除表現（M-5）: a transition
@@ -24,8 +24,9 @@ export function TombstoneCard({ transition, cardRef }: Props) {
   const t = useT();
   const { vocabLabel, tagName } = useLookups();
   const { refresh } = usePendingDiff();
-  const [restoring, setRestoring] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // 復元の途中でカードが描画から外れても、戻ったときに同じ表示になるよう画面側の表に置く。
+  const [restoring, setRestoring] = useCardUiState(`tombstone-restoring:${transition.id}`, false);
+  const [error, setError] = useCardUiState<string | null>(`tombstone-error:${transition.id}`, null);
 
   const onRestore = async () => {
     setRestoring(true);

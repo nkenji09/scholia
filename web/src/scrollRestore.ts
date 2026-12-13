@@ -18,12 +18,35 @@ import type { RefObject } from 'preact';
 // scrollIntoView — this hook saves/restores the same window scrollY.
 const KEY_PREFIX = 'scholia-scroll-';
 
-function readSaved(view: string): number | null {
+/** 保存するスクロール位置。ふつうの面はピクセル、見えている範囲だけを描く一覧は
+    画面の上端にかかっているカードとずれ（decision 01M9PKN9ZZRR2QP7X79E0KMP7B）。 */
+export type SavedScroll = { kind: 'px'; y: number } | { kind: 'anchor'; id: string; offset: number };
+
+/** 保存の文字列にする。ピクセルは従来どおり数字だけ（既存の保存値と互換）。 */
+export function encodeSaved(v: SavedScroll): string {
+  if (v.kind === 'px') return String(Math.round(v.y));
+  return JSON.stringify({ id: v.id, offset: Math.round(v.offset) });
+}
+
+/** encodeSaved の逆。読めない値は null（保存が無いのと同じに扱う）。 */
+export function decodeSaved(raw: string | null): SavedScroll | null {
+  if (raw === null) return null;
+  if (raw.startsWith('{')) {
+    try {
+      const o = JSON.parse(raw) as { id?: unknown; offset?: unknown };
+      if (typeof o.id === 'string' && typeof o.offset === 'number' && Number.isFinite(o.offset)) return { kind: 'anchor', id: o.id, offset: o.offset };
+    } catch {
+      // fall through
+    }
+    return null;
+  }
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) ? { kind: 'px', y: n } : null;
+}
+
+function readSavedRaw(view: string): SavedScroll | null {
   try {
-    const raw = sessionStorage.getItem(KEY_PREFIX + view);
-    if (raw === null) return null;
-    const n = parseInt(raw, 10);
-    return Number.isFinite(n) ? n : null;
+    return decodeSaved(sessionStorage.getItem(KEY_PREFIX + view));
   } catch {
     // sessionStorage can throw (private mode / disabled storage). Degrade to
     // "no saved position" rather than breaking the view.
@@ -31,12 +54,30 @@ function readSaved(view: string): number | null {
   }
 }
 
-function writeSaved(view: string, top: number): void {
+function writeSavedRaw(view: string, v: SavedScroll): void {
   try {
-    sessionStorage.setItem(KEY_PREFIX + view, String(Math.round(top)));
+    sessionStorage.setItem(KEY_PREFIX + view, encodeSaved(v));
   } catch {
-    // ignore — persistence is best-effort (see readSaved).
+    // ignore — persistence is best-effort (see readSavedRaw).
   }
+}
+
+/** ピクセルで覚える面（独立スクロール領域）用。カードで覚えた値はここでは読まない。 */
+function readSaved(view: string): number | null {
+  const v = readSavedRaw(view);
+  return v && v.kind === 'px' ? v.y : null;
+}
+
+function writeSaved(view: string, top: number): void {
+  writeSavedRaw(view, { kind: 'px', y: top });
+}
+
+/** 見えている範囲だけを描く一覧が、位置をカードで覚えて戻すための口（VirtualList の handle を包む）。 */
+export interface ScrollAnchors {
+  /** 画面の上端にかかっているカードとずれ。 */
+  capture(): { id: string; offset: number } | null;
+  /** そのカードのそのずれへ戻す。カードが一覧に無ければ false。 */
+  restore(anchor: { id: string; offset: number }): boolean;
 }
 
 /**
@@ -56,6 +97,11 @@ function writeSaved(view: string, top: number): void {
  *   "位置へ移動" jump, or a #/spec/<id> / #/vocab/<id> deep link) — that focus
  *   scroll wins over the remembered position.
  *
+ * `anchors` を渡す面（見えている範囲だけを描く一覧）は、位置をピクセルではなく画面の
+ * 上端にかかっているカードとずれで覚えて戻す（decision 01M9PKN9ZZRR2QP7X79E0KMP7B）。
+ * 描いていないカードの高さは見積もりなので、ピクセルで戻すと別のカードに着く。
+ * 保存の規律（復元が済むまで保存しない）は同じに適用する。
+ *
  * `ready` is what makes the restore reliable: the caller only flips it true
  * once the view's cards are in the committed DOM, so the document is already
  * tall enough for the target scrollY to take — no rAF/height-polling needed
@@ -72,20 +118,29 @@ function writeSaved(view: string, top: number): void {
  * (clamp / layout, never the user) are ignored, and the restore reads the
  * position captured at mount rather than a possibly-clobbered sessionStorage.
  */
-export function useScrollRestore(view: string, ready: boolean, skipRestore = false): void {
+export function useScrollRestore(view: string, ready: boolean, skipRestore = false, anchors?: ScrollAnchors): void {
   // Position to restore, captured during the first render — before any effect
   // runs and before the loading-clamp scroll's debounce could overwrite
   // sessionStorage. The restore reads THIS, not a fresh readSaved().
-  const targetRef = useRef<number | null>(null);
+  const targetRef = useRef<SavedScroll | null>(null);
   const captured = useRef(false);
   if (!captured.current) {
-    targetRef.current = readSaved(view);
+    targetRef.current = readSavedRaw(view);
     captured.current = true;
   }
+  // 最新の口（呼び出し側は描画のたびに新しいオブジェクトを渡してよい）。
+  const anchorsRef = useRef(anchors);
+  anchorsRef.current = anchors;
 
-  // Last observed scrollY (only tracked once saving is enabled).
-  const latest = useRef<number>(targetRef.current ?? 0);
+  // Last observed position (only tracked once saving is enabled).
+  const latest = useRef<SavedScroll>(targetRef.current ?? { kind: 'px', y: 0 });
   const restored = useRef(false);
+
+  // カードで覚える面は、その時点の画面の上端のカードを、ピクセルの面は scrollY を読む。
+  const current = (): SavedScroll => {
+    const a = anchorsRef.current?.capture();
+    return a ? { kind: 'anchor', id: a.id, offset: a.offset } : { kind: 'px', y: window.scrollY };
+  };
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -93,9 +148,9 @@ export function useScrollRestore(view: string, ready: boolean, skipRestore = fal
       // Ignore clamp/layout scrolls that fire before the restore has run — only
       // the user's own scrolling (after restore) should be persisted.
       if (!restored.current) return;
-      latest.current = window.scrollY;
+      latest.current = current();
       if (timer) clearTimeout(timer);
-      timer = setTimeout(() => writeSaved(view, latest.current), 100);
+      timer = setTimeout(() => writeSavedRaw(view, latest.current), 100);
     };
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => {
@@ -103,8 +158,9 @@ export function useScrollRestore(view: string, ready: boolean, skipRestore = fal
       if (timer) clearTimeout(timer);
       // Flush the last user position on leave — but only if the restore ran
       // (saving was enabled). Leaving mid-load must not overwrite the saved
-      // value with a pre-restore clamp of 0.
-      if (restored.current) writeSaved(view, latest.current);
+      // value with a pre-restore clamp of 0. 離れる時点では DOM を読み直さない
+      // （追いかけていた値を書く）。
+      if (restored.current) writeSavedRaw(view, latest.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view]);
@@ -112,26 +168,38 @@ export function useScrollRestore(view: string, ready: boolean, skipRestore = fal
   useEffect(() => {
     if (!ready || restored.current) return;
     if (skipRestore) {
-      // A focused record (comment jump / #/spec|vocab/<id>) will scrollIntoView
+      // A focused record (comment jump / #/spec|vocab/<id>) will scroll to its card
       // instead — don't fight it. Just enable saving from here so the user's
       // subsequent scrolling is remembered.
-      latest.current = window.scrollY;
+      latest.current = current();
       restored.current = true;
       return;
     }
-    const target = targetRef.current ?? 0;
-    latest.current = target;
-    // Enable saving as the final act, so the scrollTo below (and any user
+    const target = targetRef.current;
+    // Enable saving as the final act, so the scroll below (and any user
     // scroll after) is persisted, but nothing before it was.
+    if (target && target.kind === 'anchor') {
+      latest.current = target;
+      restored.current = true;
+      // カードで戻す。高さを測り直しながら合わせるのは一覧の側（VirtualList）が持つ。
+      // カードが一覧から消えていたら（絞り込みが変わった等）先頭へ。
+      if (!anchorsRef.current?.restore({ id: target.id, offset: target.offset })) {
+        window.scrollTo(0, 0);
+        latest.current = { kind: 'px', y: 0 };
+      }
+      return;
+    }
+    const y = target?.kind === 'px' ? target.y : 0;
+    latest.current = { kind: 'px', y };
     restored.current = true;
     // With no saved position, reset to the top: the window scroll is shared
     // across views, so this stops the previous view's position from bleeding in.
-    window.scrollTo(0, target);
-    if (target === 0) return;
+    window.scrollTo(0, y);
+    if (y === 0) return;
     // Re-apply once after layout settles: some card bodies grow a beat after
     // `ready`, which can clamp the first scroll to a shorter height. setTimeout
     // (not rAF) so it still fires when the tab is backgrounded.
-    const reinforce = setTimeout(() => window.scrollTo(0, target), 120);
+    const reinforce = setTimeout(() => window.scrollTo(0, y), 120);
     return () => clearTimeout(reinforce);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, ready, skipRestore]);

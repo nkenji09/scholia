@@ -15,7 +15,7 @@ import { InheritedRules } from './InheritedRules';
 interface Props {
   detail: TransitionDetail;
   isOpen: boolean;
-  cardRef: (el: HTMLElement | null) => void;
+  cardRef?: (el: HTMLElement | null) => void;
   onToggleOpen: () => void;
   onFilterVocab: (id: string) => void;
   onFilterTag: (id: string) => void;
